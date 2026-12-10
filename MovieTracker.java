@@ -4,6 +4,10 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Date;
+import java.time.LocalDate;
+import javax.swing.JSplitPane;
+import javax.swing.ListSelectionModel;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
@@ -38,7 +42,12 @@ public class MovieTracker {
     private final DefaultTableModel movies = readOnlyModel("ID", "Title", "Release year");
     private final DefaultTableModel reviews = readOnlyModel("ID", "Movie", "Rating", "Review", "Date");
     private final JLabel reviewStatus = new JLabel("Click Load Reviews to view your reviews.");
-
+    private final DefaultTableModel watchlists = readOnlyModel("ID", "Name", "Description");
+    private final DefaultTableModel watchlistMovies = readOnlyModel("ID", "Title", "Release year");
+    private final JLabel watchlistStatus = new JLabel("Click Load Watchlists to view your watchlists.");
+    private final DefaultTableModel history = readOnlyModel("Movie ID", "Title", "Release year", "Watched Date");
+    private final JLabel historyStatus = new JLabel("Click Load History to view your watched movies.");
+        
     public static void main(String[] args) {
         SwingUtilities.invokeLater(() -> new MovieTracker().start());
     }
@@ -100,6 +109,8 @@ public class MovieTracker {
         tabs.addTab("Movies", moviesPanel);
         tabs.addTab("Profile", createProfilePanel());
         tabs.addTab("Reviews", createReviewsPanel());
+        tabs.addTab("Watchlists", createWatchlistsPanel());
+        tabs.addTab("History", createHistoryPanel());
 
         frame.add(tabs);
         
@@ -110,6 +121,31 @@ public class MovieTracker {
         loadGenres();
         genreFilter.addActionListener(event -> searchMovies());
         searchMovies();
+    }
+
+    private JComboBox<MovieOption> createMoviePicker() {
+        JComboBox<MovieOption> picker = new JComboBox<>();
+        String sql = "SELECT movie_id, title, release_year FROM Movie ORDER BY title, movie_id";
+
+        try (Connection db = openDatabase();
+             PreparedStatement statement = db.prepareStatement(sql);
+             ResultSet rows = statement.executeQuery()) {
+            while (rows.next()) {
+                picker.addItem(new MovieOption(
+                    rows.getInt("movie_id"),
+                    rows.getString("title") + " (" + rows.getInt("release_year") + ")"
+                ));
+            }
+        } catch (SQLException error) {
+            showDatabaseError("Could not load movies", error);
+            return null;
+        }
+
+        if (picker.getItemCount() == 0) {
+            JOptionPane.showMessageDialog(frame, "There are no movies available.");
+            return null;
+        }
+        return picker;
     }
 
     private JPanel createProfilePanel() {
@@ -470,6 +506,388 @@ public class MovieTracker {
             movies.setRowCount(0);
             status.setText("Movie search failed");
             showDatabaseError("Could not search movies", error);
+        }
+    }
+
+    private JPanel createWatchlistsPanel() {
+        JTable listTable = new JTable(watchlists);
+        listTable.setFillsViewportHeight(true);
+        listTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        listTable.removeColumn(listTable.getColumnModel().getColumn(0));
+
+        JTable movieTable = new JTable(watchlistMovies);
+        movieTable.setFillsViewportHeight(true);
+        movieTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        movieTable.removeColumn(movieTable.getColumnModel().getColumn(0));
+
+        JButton load = new JButton("Load Watchlists");
+        JButton create = new JButton("Create Watchlist");
+        JButton delete = new JButton("Delete Selected");
+        JButton addMovie = new JButton("Add Movie");
+        JButton removeMovie = new JButton("Remove Movie");
+        JButton unwatchedOnly = new JButton("Show Unwatched");
+
+        delete.setEnabled(false);
+        addMovie.setEnabled(false);
+        removeMovie.setEnabled(false);
+        unwatchedOnly.setEnabled(false);
+
+        load.addActionListener(event -> loadWatchlists());
+        create.addActionListener(event -> createWatchlist());
+        delete.addActionListener(event -> deleteWatchlist(listTable.getSelectedRow()));
+        addMovie.addActionListener(event -> addMovieToWatchlist(listTable.getSelectedRow()));
+        removeMovie.addActionListener(event ->
+            removeMovieFromWatchlist(listTable.getSelectedRow(), movieTable.getSelectedRow()));
+        unwatchedOnly.addActionListener(event -> {
+            int row = listTable.getSelectedRow();
+            if (row >= 0) {
+                loadUnwatchedWatchlistMovies((Integer) watchlists.getValueAt(row, 0));
+            }
+        });
+
+        listTable.getSelectionModel().addListSelectionListener(event -> {
+            if (!event.getValueIsAdjusting()) {
+                int row = listTable.getSelectedRow();
+                boolean selected = row >= 0;
+                delete.setEnabled(selected);
+                addMovie.setEnabled(selected);
+                unwatchedOnly.setEnabled(selected);
+                if (selected) {
+                    loadWatchlistMovies((Integer) watchlists.getValueAt(row, 0));
+                } else {
+                    watchlistMovies.setRowCount(0);
+                }
+            }
+        });
+        movieTable.getSelectionModel().addListSelectionListener(event ->
+            removeMovie.setEnabled(movieTable.getSelectedRow() >= 0));
+
+        JPanel listButtons = new JPanel();
+        listButtons.add(load);
+        listButtons.add(create);
+        listButtons.add(delete);
+
+        JPanel movieButtons = new JPanel();
+        movieButtons.add(addMovie);
+        movieButtons.add(removeMovie);
+        movieButtons.add(unwatchedOnly);
+
+        JPanel left = new JPanel(new BorderLayout(0, 8));
+        left.add(new JLabel("Your Watchlists"), BorderLayout.NORTH);
+        left.add(new JScrollPane(listTable), BorderLayout.CENTER);
+
+        JPanel right = new JPanel(new BorderLayout(0, 8));
+        right.add(new JLabel("Movies in Selected Watchlist"), BorderLayout.NORTH);
+        right.add(new JScrollPane(movieTable), BorderLayout.CENTER);
+        right.add(movieButtons, BorderLayout.SOUTH);
+
+        JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, left, right);
+        split.setResizeWeight(0.5);
+
+        JPanel panel = new JPanel(new BorderLayout(0, 8));
+        panel.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+        panel.add(listButtons, BorderLayout.NORTH);
+        panel.add(split, BorderLayout.CENTER);
+        panel.add(watchlistStatus, BorderLayout.SOUTH);
+        return panel;
+    }
+
+    private void loadWatchlists() {
+        String sql = "SELECT watchlist_id, list_name, description "
+            + "FROM Watchlist WHERE user_id = ? ORDER BY list_name, watchlist_id";
+        watchlists.setRowCount(0);
+        watchlistMovies.setRowCount(0);
+
+        try (Connection db = openDatabase();
+             PreparedStatement statement = db.prepareStatement(sql)) {
+            statement.setInt(1, DEMO_USER_ID);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    watchlists.addRow(new Object[] {
+                        rows.getInt("watchlist_id"),
+                        rows.getString("list_name"),
+                        rows.getString("description")
+                    });
+                }
+            }
+            watchlistStatus.setText("Watchlists found: " + watchlists.getRowCount());
+        } catch (SQLException error) {
+            watchlists.setRowCount(0);
+            watchlistStatus.setText("Could not load watchlists: " + error.getMessage());
+        }
+    }
+
+    private void createWatchlist() {
+        JTextField nameField = new JTextField(20);
+        JTextArea descArea = reviewTextArea("");
+        Object[] fields = { "Watchlist name", nameField, "Description (optional)", new JScrollPane(descArea) };
+
+        if (JOptionPane.showConfirmDialog(frame, fields, "Create Watchlist",
+                JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) {
+            return;
+        }
+        String name = nameField.getText().trim();
+        if (name.isEmpty()) {
+            JOptionPane.showMessageDialog(frame, "Watchlist name cannot be empty.");
+            return;
+        }
+
+        String sql = "INSERT INTO Watchlist (user_id, list_name, description) VALUES (?, ?, ?)";
+        try (Connection db = openDatabase();
+             PreparedStatement statement = db.prepareStatement(sql)) {
+            statement.setInt(1, DEMO_USER_ID);
+            statement.setString(2, name);
+            statement.setString(3, descArea.getText().trim());
+            statement.executeUpdate();
+            loadWatchlists();
+        } catch (SQLException error) {
+            showDatabaseError("Could not create watchlist", error);
+        }
+    }
+
+    private void deleteWatchlist(int row) {
+        if (row < 0) {
+            return;
+        }
+        int watchlistId = (Integer) watchlists.getValueAt(row, 0);
+        String listName = (String) watchlists.getValueAt(row, 1);
+
+        if (JOptionPane.showConfirmDialog(frame, "Delete watchlist \"" + listName + "\"?",
+                "Delete Watchlist", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) {
+            return;
+        }
+
+        String sql = "DELETE FROM Watchlist WHERE watchlist_id = ? AND user_id = ?";
+        try (Connection db = openDatabase();
+             PreparedStatement statement = db.prepareStatement(sql)) {
+            statement.setInt(1, watchlistId);
+            statement.setInt(2, DEMO_USER_ID);
+            statement.executeUpdate();
+            loadWatchlists();
+        } catch (SQLException error) {
+            showDatabaseError("Could not delete watchlist", error);
+        }
+    }
+
+    private void loadWatchlistMovies(int watchlistId) {
+        String sql = "SELECT m.movie_id, m.title, m.release_year "
+            + "FROM Watchlist_Movie wm JOIN Movie m ON m.movie_id = wm.movie_id "
+            + "WHERE wm.watchlist_id = ? ORDER BY m.title, m.movie_id";
+        watchlistMovies.setRowCount(0);
+
+        try (Connection db = openDatabase();
+             PreparedStatement statement = db.prepareStatement(sql)) {
+            statement.setInt(1, watchlistId);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    watchlistMovies.addRow(new Object[] {
+                        rows.getInt("movie_id"),
+                        rows.getString("title"),
+                        rows.getInt("release_year")
+                    });
+                }
+            }
+        } catch (SQLException error) {
+            showDatabaseError("Could not load watchlist movies", error);
+        }
+    }
+
+    private void loadUnwatchedWatchlistMovies(int watchlistId) {
+        String sql = "SELECT m.movie_id, m.title, m.release_year "
+            + "FROM Watchlist_Movie wm JOIN Movie m ON m.movie_id = wm.movie_id "
+            + "WHERE wm.watchlist_id = ? "
+            + "AND NOT EXISTS ("
+            + "    SELECT 1 FROM User_Watched_Movie uwm "
+            + "    WHERE uwm.user_id = ? AND uwm.movie_id = m.movie_id"
+            + ") "
+            + "ORDER BY m.title, m.movie_id";
+        watchlistMovies.setRowCount(0);
+
+        try (Connection db = openDatabase();
+             PreparedStatement statement = db.prepareStatement(sql)) {
+            statement.setInt(1, watchlistId);
+            statement.setInt(2, DEMO_USER_ID);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    watchlistMovies.addRow(new Object[] {
+                        rows.getInt("movie_id"),
+                        rows.getString("title"),
+                        rows.getInt("release_year")
+                    });
+                }
+            }
+            watchlistStatus.setText("Unwatched movies in list: " + watchlistMovies.getRowCount());
+        } catch (SQLException error) {
+            showDatabaseError("Could not load unwatched movies", error);
+        }
+    }
+
+    private void addMovieToWatchlist(int listRow) {
+        if (listRow < 0) {
+            return;
+        }
+        JComboBox<MovieOption> picker = createMoviePicker();
+        if (picker == null || JOptionPane.showConfirmDialog(frame, new Object[] { "Movie", picker },
+                "Add Movie to Watchlist", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) {
+            return;
+        }
+
+        int watchlistId = (Integer) watchlists.getValueAt(listRow, 0);
+        MovieOption movie = (MovieOption) picker.getSelectedItem();
+        String sql = "INSERT INTO Watchlist_Movie (watchlist_id, movie_id) VALUES (?, ?) "
+            + "ON CONFLICT (watchlist_id, movie_id) DO NOTHING";
+
+        try (Connection db = openDatabase();
+             PreparedStatement statement = db.prepareStatement(sql)) {
+            statement.setInt(1, watchlistId);
+            statement.setInt(2, movie.id);
+            if (statement.executeUpdate() == 0) {
+                JOptionPane.showMessageDialog(frame, "That movie is already in this watchlist.");
+                return;
+            }
+            loadWatchlistMovies(watchlistId);
+        } catch (SQLException error) {
+            showDatabaseError("Could not add movie to watchlist", error);
+        }
+    }
+
+    private void removeMovieFromWatchlist(int listRow, int movieRow) {
+        if (listRow < 0 || movieRow < 0) {
+            return;
+        }
+        int watchlistId = (Integer) watchlists.getValueAt(listRow, 0);
+        int movieId = (Integer) watchlistMovies.getValueAt(movieRow, 0);
+        String sql = "DELETE FROM Watchlist_Movie WHERE watchlist_id = ? AND movie_id = ?";
+
+        try (Connection db = openDatabase();
+             PreparedStatement statement = db.prepareStatement(sql)) {
+            statement.setInt(1, watchlistId);
+            statement.setInt(2, movieId);
+            statement.executeUpdate();
+            loadWatchlistMovies(watchlistId);
+        } catch (SQLException error) {
+            showDatabaseError("Could not remove movie from watchlist", error);
+        }
+    }
+
+    private JPanel createHistoryPanel() {
+        JTable table = new JTable(history);
+        table.setFillsViewportHeight(true);
+        table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        table.removeColumn(table.getColumnModel().getColumn(0));
+
+        JButton load = new JButton("Load History");
+        JButton add = new JButton("Log Watched Movie");
+        JButton delete = new JButton("Delete Selected");
+        delete.setEnabled(false);
+
+        load.addActionListener(event -> loadHistory());
+        add.addActionListener(event -> logWatchedMovie());
+        delete.addActionListener(event -> deleteWatchedMovie(table.getSelectedRow()));
+        table.getSelectionModel().addListSelectionListener(event ->
+            delete.setEnabled(table.getSelectedRow() >= 0));
+
+        JPanel buttons = new JPanel();
+        buttons.add(load);
+        buttons.add(add);
+        buttons.add(delete);
+
+        JPanel panel = new JPanel(new BorderLayout(0, 8));
+        panel.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+        panel.add(buttons, BorderLayout.NORTH);
+        panel.add(new JScrollPane(table), BorderLayout.CENTER);
+        panel.add(historyStatus, BorderLayout.SOUTH);
+        return panel;
+    }
+
+    private void loadHistory() {
+        String sql = "SELECT m.movie_id, m.title, m.release_year, u.watched_date "
+            + "FROM User_Watched_Movie u JOIN Movie m ON m.movie_id = u.movie_id "
+            + "WHERE u.user_id = ? ORDER BY u.watched_date DESC, m.title";
+        history.setRowCount(0);
+
+        try (Connection db = openDatabase();
+             PreparedStatement statement = db.prepareStatement(sql)) {
+            statement.setInt(1, DEMO_USER_ID);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    history.addRow(new Object[] {
+                        rows.getInt("movie_id"),
+                        rows.getString("title"),
+                        rows.getInt("release_year"),
+                        rows.getDate("watched_date")
+                    });
+                }
+            }
+            historyStatus.setText("Watched movies: " + history.getRowCount());
+        } catch (SQLException error) {
+            history.setRowCount(0);
+            historyStatus.setText("Could not load history: " + error.getMessage());
+        }
+    }
+
+    private void logWatchedMovie() {
+        JComboBox<MovieOption> picker = createMoviePicker();
+        if (picker == null) {
+            return;
+        }
+        JTextField dateField = new JTextField(LocalDate.now().toString(), 10);
+        Object[] fields = { "Movie", picker, "Watched date (YYYY-MM-DD)", dateField };
+
+        if (JOptionPane.showConfirmDialog(frame, fields, "Log Watched Movie",
+                JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) {
+            return;
+        }
+
+        Date watchedDate;
+        try {
+            watchedDate = Date.valueOf(dateField.getText().trim());
+        } catch (IllegalArgumentException error) {
+            JOptionPane.showMessageDialog(frame, "Please enter a valid date in YYYY-MM-DD format.");
+            return;
+        }
+
+        MovieOption movie = (MovieOption) picker.getSelectedItem();
+        String sql = "INSERT INTO User_Watched_Movie (user_id, movie_id, watched_date) "
+            + "VALUES (?, ?, ?) ON CONFLICT (user_id, movie_id) DO NOTHING";
+
+        try (Connection db = openDatabase();
+             PreparedStatement statement = db.prepareStatement(sql)) {
+            statement.setInt(1, DEMO_USER_ID);
+            statement.setInt(2, movie.id);
+            statement.setDate(3, watchedDate);
+            if (statement.executeUpdate() == 0) {
+                JOptionPane.showMessageDialog(frame, "This movie is already in your watch history.");
+                return;
+            }
+            loadHistory();
+        } catch (SQLException error) {
+            showDatabaseError("Could not log watched movie", error);
+        }
+    }
+
+    private void deleteWatchedMovie(int row) {
+        if (row < 0) {
+            return;
+        }
+        int movieId = (Integer) history.getValueAt(row, 0);
+        String movieTitle = (String) history.getValueAt(row, 1);
+
+        if (JOptionPane.showConfirmDialog(frame,
+                "Remove \"" + movieTitle + "\" from your watch history?",
+                "Delete History Record", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) {
+            return;
+        }
+
+        String sql = "DELETE FROM User_Watched_Movie WHERE user_id = ? AND movie_id = ?";
+        try (Connection db = openDatabase();
+             PreparedStatement statement = db.prepareStatement(sql)) {
+            statement.setInt(1, DEMO_USER_ID);
+            statement.setInt(2, movieId);
+            statement.executeUpdate();
+            loadHistory();
+        } catch (SQLException error) {
+            showDatabaseError("Could not delete history record", error);
         }
     }
 
