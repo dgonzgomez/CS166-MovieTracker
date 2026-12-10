@@ -33,6 +33,7 @@ public class MovieTracker {
 
     private final JFrame frame = new JFrame("Movie Tracker");
     private final JTextField searchField = new JTextField();
+    private final JComboBox<String> genreFilter = new JComboBox<>();
     private final JLabel status = new JLabel(" ");
     private final DefaultTableModel movies = readOnlyModel("ID", "Title", "Release year");
     private final DefaultTableModel reviews = readOnlyModel("ID", "Movie", "Rating", "Review", "Date");
@@ -64,10 +65,30 @@ public class MovieTracker {
         search.addActionListener(event -> searchMovies());
         searchField.addActionListener(event -> searchMovies());
 
+        JButton details = new JButton("View Details");
+
         JPanel searchBar = new JPanel(new BorderLayout(8, 0));
         searchBar.add(new JLabel("Movie title"), BorderLayout.WEST);
         searchBar.add(searchField, BorderLayout.CENTER);
-        searchBar.add(search, BorderLayout.EAST);
+        JPanel filters = new JPanel();
+        filters.add(genreFilter);
+        filters.add(search);
+        filters.add(details);
+
+
+        details.addActionListener(event -> {
+            int row = table.getSelectedRow();
+
+            if (row >= 0) {
+                int modelRow = table.convertRowIndexToModel(row);
+                int movieId = (Integer) movies.getValueAt(modelRow, 0);
+                showMovieDetails(movieId);
+            } else {
+                JOptionPane.showMessageDialog(frame, "No movie selected.");
+            }
+        });
+
+        searchBar.add(filters, BorderLayout.EAST);
 
         JPanel moviesPanel = new JPanel(new BorderLayout(0, 8));
         moviesPanel.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
@@ -81,10 +102,13 @@ public class MovieTracker {
         tabs.addTab("Reviews", createReviewsPanel());
 
         frame.add(tabs);
+        
         frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         frame.setSize(700, 400);
         frame.setLocationRelativeTo(null);
         frame.setVisible(true);
+        loadGenres();
+        genreFilter.addActionListener(event -> searchMovies());
         searchMovies();
     }
 
@@ -349,15 +373,87 @@ public class MovieTracker {
             "Database error", JOptionPane.ERROR_MESSAGE);
     }
 
+    private void loadGenres() {
+        genreFilter.addItem("All genres");
+
+        String sql = "SELECT genre_name FROM Genre ORDER BY genre_name";
+
+        try (Connection db = openDatabase();
+            PreparedStatement statement = db.prepareStatement(sql);
+            ResultSet results = statement.executeQuery()) {
+
+            while (results.next()) {
+                genreFilter.addItem(results.getString("genre_name"));
+            }
+
+        } catch (SQLException error) {
+            showDatabaseError("Could not load genres", error);
+        }
+    }
+
+    private void showMovieDetails(int movieId) {
+        // For report as well
+        String sql = "SELECT m.title, m.release_year, m.length_minutes, m.synopsis, "
+            + "STRING_AGG(DISTINCT g.genre_name, ', ') AS genres, "
+            + "STRING_AGG(DISTINCT a.actor_name, ', ') AS actors, "
+            + "STRING_AGG(DISTINCT d.director_name, ', ') AS directors "
+            + "FROM Movie m "
+            + "JOIN Movie_Genre mg ON m.movie_id = mg.movie_id "
+            + "JOIN Genre g ON mg.genre_id = g.genre_id "
+            + "JOIN Movie_Actor ma ON m.movie_id = ma.movie_id "
+            + "JOIN Actor a ON ma.actor_id = a.actor_id "
+            + "JOIN Movie_Director md ON m.movie_id = md.movie_id "
+            + "JOIN Director d ON md.director_id = d.director_id "
+            + "WHERE m.movie_id = ? "
+            + "GROUP BY m.movie_id";
+
+        try (Connection db = openDatabase();
+            PreparedStatement statement = db.prepareStatement(sql)) {
+
+            statement.setInt(1, movieId);
+
+            try (ResultSet result = statement.executeQuery()) {
+                if (result.next()) {
+                    String info = result.getString("title")
+                        + " (" + result.getInt("release_year") + ")\n\n"
+                        + "Runtime: " + result.getInt("length_minutes") + " minutes\n"
+                        + "Genre: " + result.getString("genres") + "\n"
+                        + "Directors: " + result.getString("directors") + "\n"
+                        + "Cast: " + result.getString("actors") + "\n\n"
+                        + "Synopsis: " + result.getString("synopsis");
+
+                    JTextArea text = new JTextArea(info, 10, 40);
+                    text.setEditable(false);
+                    text.setLineWrap(true);
+                    text.setWrapStyleWord(true);
+
+                    JOptionPane.showMessageDialog(frame,
+                        new JScrollPane(text), "Details",
+                        JOptionPane.INFORMATION_MESSAGE);
+                }
+            }
+        } catch (SQLException error) {
+            showDatabaseError("Could not load movie details", error);
+        }
+    }
+
     private void searchMovies() {
-        String sql = "SELECT movie_id, title, release_year FROM Movie "
-            + "WHERE strpos(lower(title), lower(?)) > 0 ORDER BY title, movie_id";
+        // For report queries: multiple joins
+        String sql = "SELECT DISTINCT m.movie_id, m.title, m.release_year "
+    + "FROM Movie m "
+    + "LEFT JOIN Movie_Genre mg ON m.movie_id = mg.movie_id "
+    + "LEFT JOIN Genre g ON mg.genre_id = g.genre_id "
+    + "WHERE strpos(lower(m.title), lower(?)) > 0 "
+    + "AND (? = 'All genres' OR g.genre_name = ?) "
+    + "ORDER BY m.title, m.movie_id";
         movies.setRowCount(0);
 
         try (Connection db = openDatabase();
              PreparedStatement statement = db.prepareStatement(sql)) {
             statement.setString(1, searchField.getText().trim());
-
+            String selectedGenre = (String) genreFilter.getSelectedItem();
+            statement.setString(2, selectedGenre);
+            statement.setString(3, selectedGenre);
             try (ResultSet results = statement.executeQuery()) {
                 while (results.next()) {
                     movies.addRow(new Object[] {
