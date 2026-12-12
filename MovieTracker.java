@@ -161,7 +161,7 @@ public class MovieTracker {
             String sql = "SELECT username, email, join_date FROM Users WHERE user_id = ?";
 
             try (Connection db = openDatabase();
-                 PreparedStatement statement = db.prepareStatement(sql)) {
+                PreparedStatement statement = db.prepareStatement(sql)) {
                 statement.setInt(1, DEMO_USER_ID);
 
                 try (ResultSet result = statement.executeQuery()) {
@@ -192,11 +192,13 @@ public class MovieTracker {
         JButton add = new JButton("Add Review");
         JButton edit = new JButton("Edit Selected");
         JButton delete = new JButton("Delete Selected");
+        JButton highestRated = new JButton("Highest Rated");
 
         load.addActionListener(event -> loadReviews());
         add.addActionListener(event -> addReview());
         edit.addActionListener(event -> editReview(table.getSelectedRow()));
         delete.addActionListener(event -> deleteReview(table.getSelectedRow()));
+        highestRated.addActionListener(event -> showHighestRatedMovies());
 
         edit.setEnabled(false);
         delete.setEnabled(false);
@@ -212,11 +214,15 @@ public class MovieTracker {
         buttons.add(edit);
         buttons.add(delete);
 
+        JPanel footer = new JPanel(new BorderLayout());
+        footer.add(reviewStatus, BorderLayout.CENTER);
+        footer.add(highestRated, BorderLayout.EAST);
+
         JPanel panel = new JPanel(new BorderLayout(0, 8));
         panel.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
         panel.add(buttons, BorderLayout.NORTH);
         panel.add(new JScrollPane(table), BorderLayout.CENTER);
-        panel.add(reviewStatus, BorderLayout.SOUTH);
+        panel.add(footer, BorderLayout.SOUTH);
         return panel;
     }
 
@@ -247,6 +253,41 @@ public class MovieTracker {
         } catch (SQLException error) {
             reviews.setRowCount(0);
             reviewStatus.setText("Could not load reviews: " + error.getMessage());
+        }
+    }
+
+    private void showHighestRatedMovies() {
+        // final report: highest rated/ ranked query
+        String sql = "SELECT m.title, m.release_year, ROUND(AVG(r.rating), 2) AS average_rating, "
+            + "COUNT(*) AS review_count FROM Review r JOIN Movie m ON r.movie_id = m.movie_id "
+            + "GROUP BY m.movie_id, m.title, m.release_year "
+            + "ORDER BY AVG(r.rating) DESC, m.title, m.movie_id";
+
+        DefaultTableModel rankedMovies = readOnlyModel("Movie", "Release year", "Average rating", "Reviews");
+
+        try (Connection db = openDatabase();
+             PreparedStatement statement = db.prepareStatement(sql);
+             ResultSet rows = statement.executeQuery()) {
+            while (rows.next()) {
+                rankedMovies.addRow(new Object[] {
+                    rows.getString("title"),
+                    rows.getInt("release_year"),
+                    rows.getBigDecimal("average_rating"),
+                    rows.getLong("review_count")
+                });
+            }
+
+            if (rankedMovies.getRowCount() == 0) {
+                JOptionPane.showMessageDialog(frame, "No movies have been rated yet.");
+                return;
+            }
+
+            JTable table = new JTable(rankedMovies);
+            table.setFillsViewportHeight(true);
+            JOptionPane.showMessageDialog(frame, new JScrollPane(table),
+                "Highest Rated Movies", JOptionPane.INFORMATION_MESSAGE);
+        } catch (SQLException error) {
+            showDatabaseError("Could not load highest rated movies", error);
         }
     }
 
